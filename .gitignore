@@ -1,0 +1,23 @@
+# Working material that is never committed
+scratch/
+
+# Operating system and editors
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# Build output
+build/
+dist/
+CMakeUserPresets.json
+compile_commands.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
