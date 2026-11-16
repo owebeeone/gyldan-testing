@@ -16,6 +16,9 @@ framework or a database test implementation.
 
 Its only Gyldan dependency is base. GoogleTest is an external test dependency.
 Nothing that ships in a Gyldan library or Python wheel depends on this target.
+Consume base's [typed quantities](../../gyldan-base/dev-docs/REQUIREMENTS.md#typed-numbers)
+and [named errors](../../gyldan-base/dev-docs/REQUIREMENTS.md#errors), and apply the
+stated [C++ rules](../../dev-docs/CPP_CODING_STANDARDS.md).
 An implementation agent may add this member's headers, helper self-tests,
 build integration and checker rules; modifications to other members or
 external tools need their owners. This authoring task changes documentation
@@ -31,10 +34,10 @@ only.
 | Crash points and expected recovery results | Journal, mapped and shared own domain events and oracles. This repository coordinates child execution and reports outcomes. |
 | Test framework and result reporting | GoogleTest/CTest; wrappers preserve their named tests and failure reporting. |
 
-The production-only interpretation of FILES-1 is explicit: TEST-20 through
-TEST-40 require this test-only repository to create files and operate helper
-processes despite its base-only dependency. Its private OS adapters are not a
-second production file service. Adding a dependency on files would create an
+TEST-41 explicitly gives this test-only repository its own OS calls for
+temporary files, folders and helper processes. FILES-1 governs the database
+production OS boundary, so testing remains base-only. Its private OS adapters
+are not a second production file service. Adding a dependency on files would create an
 unnecessary test-bootstrap cycle and contradict the declared boundary.
 
 ## Module and build structure
@@ -46,9 +49,9 @@ Proposed header families are independently includable:
 | `worlds.h` | `WorldList`, stable world names and narrow GoogleTest typed-suite registration. |
 | `reason.h` | Error-reason extraction, named refusal capture and diagnostic printers. |
 | `temporary_folder.h` | Unique folder ownership and cleanup. |
-| `file_damage.h` | Typed in-place patch and truncation helpers. |
+| `file_damage.h` | Read-modify-write and overwrite patches, truncation and whole-file replacement. |
 | `process.h`, `process_types.h` | Fresh-image launch, lifecycle, deadlines, termination and named outcomes. |
-| `start_gate.h`, `helper_channel.h` | Readiness/release protocol and small explicit parent/helper messages. |
+| `start_gate.h`, `helper_reports.h` | Readiness/release protocol, promptly visible text reports and report parsing. |
 | `helper_programs.h` | Typed helper identifiers resolved through generated build metadata. |
 | `platform/<system>/gyldan/testing/platform.h` | One inline OS implementation header per target, selected by include path. |
 | `cmake/GyldanTesting.cmake` | Interface target, test discovery, helper-target registration and source-check invocation. |
@@ -122,126 +125,214 @@ allocation controls remain owner-provided collaborators.
 
 ## Refusal assertions and typed diagnostics
 
-`reason_of<Error>(call)` invokes the call exactly once. On the expected error,
-it extracts a named reason using a small `ReasonTraits<Error>` adapter. The
-default uses `error.reason()`; a consumer may adapt an exception whose type
-itself names the reason without changing that production exception. The helper
-does not inspect `what()` to classify a fault.
+The test passes the named reason accessor and call to the one `reason_of`
+helper. The accessor determines both the error class and reason type, including
+accessors with different names such as `reason()` and `fault()`. A proposed
+member-function-pointer adapter handles the requirements' const/noexcept
+accessor shape; any further accessor forms are implementation choices, not a
+requirement for consumers to specialize a trait. Invoke the call exactly once,
+catch the inferred error class, and invoke that accessor on the caught error.
+Never inspect `what()` to classify a fault.
 
-The proposed result is `RefusalCapture<Reason>` rather than an uninitialized
-or fabricated `Reason`. It holds one of `observed`, `not_refused` or
-`different_error`, with a reason only for the first state. Comparison with a
-reason succeeds only for `observed`; its GoogleTest printer names the capture
-state. Missing refusal records a nonfatal GoogleTest failure at the supplied
-source location before returning the invalid capture. An unexpected exception
-is recorded as a different error and retained for diagnostics/rethrow by the
-fixture; it never masquerades as the requested error. No arbitrary default
-enumerator represents success.
+The proposed result is `std::optional<Reason>`, as in the requirements. The
+observed named reason is present only when that error was caught. A call that
+returns successfully records a nonfatal GoogleTest failure at the caller's
+source location and returns no reason. An unexpected exception remains a test
+failure and is propagated with its original type; it never becomes a matching
+reason. This avoids using a fatal GoogleTest assertion in a non-void helper or
+fabricating a default enumerator for success. Human-readable error text may
+be included after a failure, but is never an assertion oracle.
 
-This revises the requirements' proposed return spelling while satisfying
-TEST-10/11. A fatal GoogleTest assertion cannot safely be placed in an arbitrary
-non-void helper; the official
-[assertion placement guidance](https://google.github.io/googletest/advanced.html#assertion-placement)
-is the reason the result has an explicit invalid state. Tests still compare
-named reasons and never depend on message wording. Formatting error text is
-permitted for human diagnostics after failure, not as a success-path side
-effect or an assertion oracle.
-
-Support quantities have semantic types: `ExitStatus`, `ProcessId`,
-`ParticipantCount`, `Deadline`, `AttemptCount` and `MessageSequence`. Raw OS
-integers are converted only in selected platform adapters. Source positions
-are retained by value and output strings own their contents; diagnostic
-objects do not borrow a destroyed exception or argument buffer.
+Support quantities have semantic types: `ExitCode`, `ProcessId`,
+`ParticipantCount`, `TimeLimit`, `Deadline`, `AttemptCount` and `ReportedNumber`.
+Duration aliases retain their time units. Raw OS integers are converted only
+in selected platform adapters; conversion of parsed report numbers happens at
+one named boundary into the test's required semantic quantity. The proposed
+`number_in` signature's raw integer return is not a requirement and will be
+replaced by this semantic result. Source positions and output strings own
+their contents; diagnostic objects do not borrow destroyed exceptions or
+argument buffers.
 
 ## Temporary folders and deliberate file damage
 
-`TemporaryFolder` exclusively owns one newly created directory under the
-platform temporary root. Creation uses an atomic exclusive directory operation
-with collision retry; uniqueness does not depend on a weak random seed. Use a
-short ASCII generated component, keep the complete native path and support
-Unicode in its parent. Acquire cleanup ownership immediately after creation,
-before any subsequent fallible setup. The owner is movable and noncopyable.
+`TemporaryFolder` exclusively owns one directory under the platform temporary
+root. Its generated name contains a sanitized caller-supplied label, or the
+current GoogleTest suite/test name when no label is supplied, plus a unique
+suffix. Keep the complete native path and support Unicode in its parent.
+The generation/claim collaborator is replaceable in self-tests so collisions
+and prior-run residue are deterministic cases.
 
-Normal destruction recursively removes only that owned tree. Cleanup does not
-follow a symlink/reparse point outside it and never interprets a user-provided
-absolute child path as a cleanup target. Tests deliberately create such a link
-and verify an external sentinel survives. A fixture closes helper resources
-and mappings before directory removal; `HelperProcess` is destroyed before its
-folder owner. An explicit `cleanup()` reports a named cleanup error. The
-destructor does not throw, but records failure in the test's cleanup sink, so
-an access-denied leak cannot silently pass. Bounded retries handle delayed
-native close without an unbounded test hang.
+Uniqueness covers all folders in one process and simultaneous test processes.
+The proposed algorithm first claims a candidate name exclusively using a native
+reservation that remains held for the folder's lifetime. A candidate claimed
+by another live owner is skipped. Under that claim, remove any residue at the
+chosen folder path from an earlier run, then create the empty directory before
+returning it. Failure removes only resources acquired by this attempt and
+releases the claim. The reservation and stale-removal protocol must be tested
+against concurrent claimants before adoption; an unguarded existence check
+followed by deletion is insufficient. A test whose subject must create a
+folder receives a child path inside this already-created empty directory.
 
-TEST-20 covers test success, failed assertions and exception unwinding. A test
+The owner is movable and noncopyable. Acquire cleanup ownership immediately
+when the first native resource is claimed. Normal destruction recursively
+removes only the owned tree and releases its reservation. Cleanup does not
+follow a symlink/reparse point outside the tree or interpret a user-provided
+absolute child path as a cleanup target. Test this using an external sentinel.
+A fixture closes helpers and mappings before directory removal;
+`HelperProcess` is destroyed before its folder owner. An explicit `cleanup()`
+reports a named cleanup error. The destructor does not throw, but records
+failure in the test's cleanup sink, so an access-denied leak cannot silently
+pass. Bounded retries handle delayed native close without an unbounded hang.
+
+TEST-20 covers success, failed assertions and exception unwinding. A test
 process that is itself killed cannot run RAII cleanup; native crash tests kill
 a separately owned helper so the surviving parent retains cleanup ownership.
 No background janitor or machine-wide temporary-folder sweep is added.
 
-`patch_bytes(path, ByteOffset, ByteView)` opens an existing regular file
-without following an unexpected link, verifies that the whole requested range
-is within its current length, then completes positional writes without moving
-the file or changing its length. Zero-byte patches are a no-op after argument
-validation. The byte view is borrowed only for the call. A partial OS failure
-raises a named helper failure; it does not claim rollback of already written
-damage. The fixture then discards/recreates the damaged copy.
+`patch_bytes(path, ByteOffset, ByteCount, change)` opens an existing regular
+file, validates the complete range against its length and reads that range
+into owned bytes. It invokes `change` once with a mutable span of those bytes,
+then writes the resulting bytes at the same position. The callback's span is
+borrowed only for that call. A callback exception or a failed validation/read
+leaves the file unchanged. This lets tests flip a bit or increment a field
+without knowing its initial value. The overwrite overload accepts `ByteView`
+and shares the range checks and positional writer. Successful patches preserve
+the file's length and all bytes outside the selected range. Check offset/count
+addition and native conversions before access; a zero-byte patch is a no-op
+after validation. Reject unexpected links. A partial OS write failure is
+reported and does not promise rollback; the fixture discards that damaged copy.
 
-`truncate_file(path, ByteCount)` only shrinks an existing regular file. It
-checks conversion to the native offset type before altering the file. Neither
-helper calls a production checksum encoder to repair metadata automatically:
-the test explicitly chooses which bytes become inconsistent. Close native
-handles before reopening the database under test.
+`truncate_file(path, ByteCount)` changes the file to the requested length after
+checking its native offset conversion. The principal use is shrinking a fixture
+at a cut-short write boundary; no extra shrink-only public restriction is
+imposed by TEST-22. `write_file(path, ByteView)` creates a file or replaces its
+complete contents, including shortening a longer file and creating an empty
+file for an empty view. The input view is borrowed only during the call.
+Validation happens before mutation; partial write or resize failure reports
+the error and leaves the fixture unsuitable for reuse. These are fixture
+operations, not atomic production file replacement services.
 
-These helpers make visible on-disk corruption for native validation. They do
-not simulate durability, certify power-loss persistence, or replace files'
-in-memory `CrashState` model. A test needing a durable corrupt fixture uses an
-explicit consumer-owned preparation step, rather than assuming helper close
-flushes a drive cache.
+No helper automatically repairs checksums or metadata. Close native handles
+before reopening the database under test. The helpers make visible on-disk
+corruption; they neither simulate durability nor replace files' in-memory
+crash model. Durable corruption setup belongs to the consumer, which must not
+assume that closing a helper file flushes a drive cache.
 
 ## Fresh-image helper processes
 
-`HelperProcess::start` resolves a typed `HelperProgram` through a generated
-registry and launches that exact executable with an argument vector. No shell,
-PATH search, executable-name guessing, or concatenated shell command is used.
-The build registers helper targets and generates configuration-specific paths
-using target metadata; TEST-35 therefore works for multi-configuration builds
-and paths containing spaces. A user selecting one CTest test receives the same
-registry as a whole-suite run.
+`HelperProcess::start` resolves a helper name through a generated build
+registry and launches that exact executable with an argument vector. A typed
+identifier wrapper is a proposed convenience. The build supplies
+configuration-specific target paths, so one selected CTest case and a whole
+suite find the same helper even in multi-configuration builds or paths with
+spaces. No shell, PATH search, guessed location or shell command concatenation
+is used. An absent registry entry or OS launch failure raises `HelperFailed`
+with `cannot_start`, the requested program name and the system diagnostic.
+There is no live child or leaked handle on launch failure.
 
-The POSIX adapter uses `posix_spawn`/its explicit file actions; it does not
-implement a fork-then-exec launcher. The Windows adapter uses `CreateProcessW`
-with the exact application path and a tested argument encoder for the helper's
-runtime. Reject embedded NULs. Round-trip empty strings, whitespace, quotes,
-backslashes and non-ASCII input through an argument-echo helper. Native path
-conversion is owned by the adapter, never by individual tests.
+The POSIX adapter uses `posix_spawn` and explicit file actions; it never uses
+a fork-then-exec launcher. Windows uses `CreateProcessW` with the exact
+application path and a tested argument encoder for the helper runtime. Reject
+embedded NULs. An argument-echo helper checks empty strings, whitespace,
+quotes, backslashes and non-ASCII input. Native path conversion belongs to the
+adapter. The child inherits the test process's environment; do not substitute
+an empty environment or silently filter it. Tests inspect one dedicated
+variable rather than dumping the inherited environment in diagnostics.
 
-Only declared control-channel handles are inherited. Mark all parent fixture
-handles close-on-exec/non-inheritable, and use the platform's explicit
-inheritance list/file actions. Start the child in its declared working
-directory and with controlled test environment overrides; do not depend on
-the caller's current directory. Launch failure leaves no live child and closes
-all temporary handles, including failure after partial channel setup.
+Only declared control and output handles are inherited. Mark parent fixture
+handles close-on-exec/non-inheritable and use explicit platform inheritance
+controls. Redirect both child standard output and standard error to the same
+capture channel at launch, preserving their observed write order in one byte
+stream. Bytes still buffered inside the child have not yet been written;
+`report` below makes its line visible immediately. Separate pipes merged later
+cannot provide this ordering and are not the chosen design.
 
-The process owner has states `empty`, `running`, and `reaped`. It owns the
-native process handle until reaped and is movable, not copyable. `wait()` is
-idempotent after a terminal result and returns the same named outcome.
-Tests use a deadline-aware overload; a timeout is a named harness failure,
-followed by kill and reap, rather than a fabricated exit status.
+The process owner is movable and noncopyable, with `empty`, `running` and
+`reaped` states. It owns the native handle, output collector and terminal
+result. Capture drains while the child runs, including during waits, so output
+larger than the pipe buffer cannot deadlock a writer. `output()` returns an
+owning snapshot of everything captured so far; after completion it retains the
+complete captured output. There is no silent truncation. Collector storage
+cost grows with output length; a capture/allocation failure fails the test and
+ends the helper instead of losing bytes while reporting success.
 
-`kill()` requests immediate termination without executing child destructors.
-POSIX uses an uncatchable kill; Windows uses forced process termination.
-Always wait/reap afterward. A child that already exited is reported according
-to the observed native outcome; a racing kill request alone does not prove
-the child was killed. The proposed `Ended` result distinguishes normal exit,
-forced termination and unexpected signal/exception crash, retaining typed
-native diagnostic information. This is an additive refinement of the two-case
-illustrative enum in the requirements.
+Every wait, including line waits and process synchronization, has a monotonic
+deadline and defaults to 20 seconds. A timed-out wait forcibly kills and reaps
+the helper, drains the remaining available output and raises `HelperFailed`
+with `timed_out` and captured output. Cleanup is bounded too. `wait()` caches
+and returns the same terminal result on repeated calls. `ended()` polls
+without waiting: it returns no value while running, otherwise the same cached
+terminal result. Polling does not discard output or consume a status that a
+later wait needs.
+
+`kill()` is the only test-requested termination operation. It forces immediate
+termination without child cleanup and is followed by reap; there is no gentle
+termination/escalation API. A helper calls `end_abruptly()` to force its own
+termination using the same cross-platform semantics. The proposed `Ended`
+value contains `exited` and a typed exit code, `killed`, or `faulted`, compares
+by value, and supplies a readable description. Native signal/exception details
+may supplement the description. Platform adapters map normal exit, forced
+kill/self-kill and native faults into these outcomes; normal exit codes must
+not be mistaken for forced termination. A kill racing with a child that already
+exited retains the actual observed outcome rather than claiming the request
+proves termination.
 
 A running owner destroyed during any test path forcibly ends and reaps its
-child. Destruction never detaches a helper. Fixtures that need descendants
-must register them explicitly or use a platform containment capability; the
-initial helper protocol does not spawn uncontrolled grandchildren. Timeout
-and cleanup failures preserve enough path, helper ID and lifecycle information
-to diagnose the failure without dumping environment secrets.
+child; it never detaches. A test requiring fork behavior spawns a helper first;
+that helper may fork on a supporting system and report both parent and child
+through the text protocol. Both descendants remain part of fixture cleanup,
+using explicit registration or a platform containment mechanism. The test
+runner itself is never forked. Native validation must establish this lifecycle
+and outcome mapping on each target; no unsupported platform is treated as a
+passing skipped test.
+
+## Text reports and helper failures
+
+`report(word, rest)` emits one line on stdout: the word, one space, the rest,
+and a newline. It completes and flushes the write before returning so a waiting
+test can observe it immediately. Numbers use named unsigned decimal fields
+such as `parent pid=42`. Prefixes and fields belong to the test, not a database
+protocol. Helpers reporting from both sides of a fork use distinguishable
+words and flush their complete lines; the OS adapter keeps short protocol
+lines within its noninterleaved write mechanism. Ordinary stdout/stderr text
+is captured without being required to follow the report grammar.
+
+`await_line` matches a complete requested line among captured lines; it does
+not depend on pipe read boundaries or match a substring of another line.
+Already captured lines count. If the helper ends before producing that line,
+raise `HelperFailed` with `ended_before_line` and the final captured output.
+The requested line wins if it is present in the final drain even when process
+termination is observed first. If its deadline passes while the helper is
+still running, use `timed_out`, kill/reap and include the output.
+
+`lines_starting(output, word)` selects complete report lines with that exact
+word followed by its separator, returns their remainder without the word or
+separator, and preserves stream order. It does not mistake a longer prefix
+for the requested word. `number_in(line, name)` locates the exact named numeric
+field and converts it with checked range handling to `ReportedNumber`. A
+missing valid field raises `HelperFailed` with `number_missing`; malformed or
+out-of-range fields cannot yield a fabricated numeric value. The parsing
+implementation owns byte offsets internally and does not expose raw counters
+as semantic APIs.
+
+One `HelperFailed` type covers process start, time limits, awaited lines and
+report numbers, with named reasons `cannot_start`, `timed_out`,
+`ended_before_line` and `number_missing`. Diagnostic context includes the
+program, awaited line/field, native reason or captured output as applicable.
+Tests classify failures by the reason accessor; strings are for explanation.
+File-fixture and cleanup errors are separate local helper errors with named
+reasons; they do not expand this four-reason process/report contract without
+an owner decision.
+
+Report parsing scans the supplied text in stream order. Output snapshots and
+line results own copies; their time and storage costs are proportional to the
+bytes returned. The collector retains all captured bytes until its owner is
+destroyed. Patches use storage proportional to the selected range; overwrite
+and whole-file writes can stream their borrowed input. Polling never waits for
+process completion, and all blocking orchestration is bounded by deadlines.
+Tests use explicit gates and reports rather than elapsed-time assumptions;
+concurrent output order is the OS-observed stream order, not a predetermined
+schedule between independent writers.
 
 ## Start gates, crash points and death tests
 
@@ -266,8 +357,9 @@ or publication properties, never a fragile equality of timestamps.
 For precise kill points, a child sends a named domain event and blocks awaiting
 an acknowledgement. The parent can acknowledge, release competing children,
 or kill at that point. Event vocabulary belongs to the component under test
-(for example, after journal sync or before publication). Testing's channel
-transports an opaque event ID and sequence; it knows no journal protocol.
+(for example, after journal sync or before publication). The text-report prefix
+names the event and an optional typed sequence; a declared control channel
+provides the acknowledgement. Testing knows no journal protocol.
 Observers are substituted collaborators in test builds, not unsolicited
 shared-state instrumentation in production algorithms.
 
@@ -276,10 +368,10 @@ execution model is appropriate. A write through a read-only mapping should
 run in an isolated fatal-test fixture, with no unrelated resources or threads
 to inherit. When fresh image state, multiple processes, platform behavior or
 specific kill timing matters, use `HelperProcess` instead. TEST-31 applies to
-our helper launcher; do not silently use GoogleTest's POSIX fork-based death
-mechanism as a substitute for that contract. The files owner's dedicated
-fork-semantics test may deliberately fork *inside an already spawned helper*;
-the GoogleTest parent remains uninvolved.
+the test process: when a death-test mode would fork that process, use a
+freshly spawned helper instead. The dedicated fork-semantics fixture forks
+only inside an already spawned helper and reads both process reports
+(TEST-42).
 
 ## Syntax-aware source checks
 
@@ -295,12 +387,9 @@ applicable policy.
 Run a non-preprocessing concrete-syntax parser over that inventory. A
 Tree-sitter-backed tool such as ast-grep is the proposed implementation route;
 its [official introduction](https://ast-grep.github.io/guide/introduction.html)
-documents syntax-based linting and C/C++/Rust support. Local inspection during
-this design pass found clang but neither ast-grep nor Python Tree-sitter
-bindings. No tool was installed and no parser result is claimed. The first
-implementation step must exercise the candidate parser against the rule
-fixtures before adopting/pinning it; this is development tooling, not a shipped
-library dependency or justification to modify the parser upstream.
+documents syntax-based linting and C/C++/Rust support. Exercise the candidate
+parser against the rule fixtures before adopting or pinning it; this is
+development tooling, not a shipped library dependency or justification to modify the parser upstream.
 
 For C/C++, inspect control-flow body nodes for `if`, `else`, `for` (including
 range-for), `while` and `do`: require a compound statement even when empty.
@@ -323,11 +412,12 @@ travels with the declaration. Ordinary nonconditional attributes are allowed.
 Rules are scoped by language and requirement provenance; do not automatically
 ban all attributes or require Rust infrastructure in this C++ first build.
 
-Stored-object field completeness is a separate policy supplied by base.
-The raw-source pass compares every declared nonstatic field with the explicit
-storage schema and rejects omitted fields, including in inactive platform
-sources. Base owns allowed leaf types and recursive admissibility; compiler
-fixtures instantiate its concepts to check types. The syntax pass does not
+Stored-object field completeness is a separate proposed policy supplied and
+owned by base. Generic checker hooks can compare declared nonstatic fields
+with an explicit schema, including in inactive platform sources. Adopting that
+schema and its completeness rule belongs to base, not to a TEST requirement.
+Base owns allowed leaf types, recursive admissibility and the compiler fixtures
+that instantiate its concepts to check types. The syntax pass does not
 claim to resolve every alias or prove an integer was not derived from a
 pointer. Store owns the separate layout/lease checks. Together these checks
 give useful evidence without pretending a syntax parser is a whole-program
@@ -351,32 +441,51 @@ GoogleTest's supported failure-capture facilities, outside measured operations.
 
 | Requirement | Design mechanism | Acceptance evidence to implement |
 | --- | --- | --- |
-| TEST-1 | Narrow GoogleTest adapter | Compile a consumer suite with ordinary GoogleTest assertions; no second runner or competing test registry. |
-| TEST-2 | Named typed worlds | Two distinguishable worlds execute the same test body, each appearing under its own stable name and separate result. |
-| TEST-3 | Single world registry | Add a third self-test world in one declaration; discover every applicable suite in all three without editing test bodies. |
-| TEST-4 | Executable test discovery | Compare enumerated GoogleTest cases with CTest names; select one typed case alone; missing runner/discovery is an error. |
-| TEST-5 | Interface target and inline headers | Include all headers from two translation units and link with base/GoogleTest plus normal platform support only; no testing binary library. |
-| TEST-6 | Death/helper selection | Local fatal fixture dies as expected; a native mapping fault uses a valid death test or fresh-image helper with the expected named ending. |
-| TEST-10 | ReasonTraits and RefusalCapture | Invoke once, capture exact expected reason and compare it; altered error text does not change the assertion result. |
-| TEST-11 | Explicit invalid capture/failure | Successful call and wrong exception both fail the helper self-test; neither produces a fabricated matching reason. |
-| TEST-20 | Exclusive folder ownership/cleanup | Distinct concurrent folders; remove nested files on success, failed assertion and exception; external symlink sentinel survives; cleanup error is visible. |
-| TEST-21 | Validated positional patch | Change only selected bytes, including first/middle/last; reject overflow/overrun and preserve length; partial write fault is reported. |
-| TEST-22 | Checked shrinking truncate | Truncate at every byte of a fixture; reject growth and out-of-range conversion; reopening observes exact length. |
-| TEST-30 | Registry-based spawn/wait | Argument echo, successful/failed child exit, missing executable, wait-after-reap and native status conversion. |
-| TEST-31 | Fresh image and explicit handles | Parent holds a lock/mapping; child starts with no undeclared resource access; source/syscall inspection finds no fork launcher. |
-| TEST-32 | Forced kill and reap | Child confirms readiness, parent kills, cleanup marker is absent, native outcome records forced termination; race with normal exit remains correctly classified. |
-| TEST-33 | Readiness plus common release | No participant passes before release; all ready children proceed; early death/missing participant fails with bounded cleanup; repeated contention tests exercise both winners. |
-| TEST-34 | Process RAII | End scopes by return, failed assertion and exception while child runs; verify child has ended and was reaped before folder cleanup. |
-| TEST-35 | Generated helper registry | Single- and multi-configuration layouts, moved build directory after regeneration, spaces/Unicode in paths, and one selected CTest case find the right helper. |
-| TEST-40 | Selected inline platform files | Build/run complete native self-tests on all three targets and run raw-source checks over all three directories on any host. |
+| TEST-1 | Narrow GoogleTest adapter | Compile a consumer suite with ordinary GoogleTest assertions; no second runner or competing registry. |
+| TEST-2 | Named typed worlds | Two worlds execute the same body, each with a stable name and separate result. |
+| TEST-3 | One world registry | Add a third self-test world once; every applicable suite discovers all three without editing test bodies. |
+| TEST-4 | Executable discovery | Compare enumerated cases with CTest names and run one typed case alone; unavailable discovery cannot report zero-test success. |
+| TEST-5 | Inline interface target | Include all headers from two translation units and link with base/GoogleTest plus ordinary platform support; no testing binary library. |
+| TEST-6 | Death-test/helper selection | Expected-fatal fixtures report the correct ending without a death-test mode that forks the test process. |
+| TEST-10 | Accessor-driven reason capture | Invoke once and capture the exact reason; altered error text does not change the assertion. |
+| TEST-11 | Failed check on missing refusal | Successful call fails and returns no reason; an unrelated exception remains a failure. |
+| TEST-12 | Accessor type deduction | Two unrelated exception types with differently named accessors use the same helper with no per-type trait specialization. |
+| TEST-20 | RAII folder ownership | Nested resources disappear after success, failed assertion and exception; external symlink sentinel survives; cleanup error is visible. |
+| TEST-21 | Read-modify-write and overwrite patches | Flip an initially unknown byte and overwrite a second range; verify untouched bytes/length, callback-once behavior, exception-before-write and reported partial-write failure. |
+| TEST-22 | Checked length change | Truncate at every byte of a fixture; reject invalid native conversion before mutation and verify exact resulting lengths. |
+| TEST-23 | Whole-file writer | Create a new fixture, replace a longer one with shorter bytes and replace with empty bytes; each reopened result matches exactly. |
+| TEST-24 | Named exclusive candidate claims | Create many concurrent folders in one and several processes; paths differ and carry explicit or current-test labels. |
+| TEST-25 | Residue removal before return | Inject an exclusively claimable path with prior contents; construction returns an existing empty directory; a live owner's candidate is never cleared. |
+| TEST-30 | Registry-based spawn and wait | Echo arguments, wait for success/failure exits and repeat waits after reap without losing the result. |
+| TEST-31 | Fresh-image launch | Parent holds locks/mappings; child has no undeclared resources; source and native checks find no test-process fork launcher. |
+| TEST-32 | Forced kill/reap | Kill a ready child, verify absent cleanup marker and killed ending; race with normal exit retains its real ending. |
+| TEST-33 | Readiness and one release | Neither child passes before release; both proceed afterward; early death/missing participant fails with bounded cleanup. |
+| TEST-34 | Process RAII | Return, failed assertion and exception while a child runs all end/reap it before folder cleanup. |
+| TEST-35 | Build-derived helper registry | Single/multi-configuration builds, regenerated moved paths, Unicode/spaces and one selected case find the correct executable. |
+| TEST-36 | Inherited environment | Set a dedicated parent variable, spawn and read its unchanged value from the child report. |
+| TEST-37 | Named start failure | Missing name, nonexistent executable and native launch refusal yield `cannot_start` with program/native diagnostics and no leaked resources. |
+| TEST-38 | Default bounded deadlines | Verify the 20-second default by controlled-clock tests; short native timeout kills/reaps a hanging child and includes its output. |
+| TEST-39 | Nonblocking terminal poll | Poll a running child without waiting, then an exited child; repeated poll and wait agree by value. |
+| TEST-40 | Selected inline platform headers | Build/run native self-tests on macOS, Linux and Windows; raw-source checks inspect every platform directory on any host. |
+| TEST-41 | Isolated test-only OS adapters | Build/link the harness and files' tests without a testing-to-files dependency; production dependency inspection has no path to testing. |
+| TEST-42 | Fork within spawned helper | On fork-supporting systems, read distinct parent and child reports, verify their outcomes, and leave no descendant after timeout/cleanup. |
+| TEST-50 | One merged output channel | Alternate flushed stdout/stderr writes; read the ordered prefix while running and complete output after exit; exceed pipe capacity without deadlock or loss. |
+| TEST-51 | Complete-line wait | Find an already captured/new line across arbitrary read chunks; early exit and timeout use distinct reasons and retain output; final-drain line wins over exit. |
+| TEST-52 | Immediate report lines | A helper reports and blocks; the parent sees the line before releasing it and validates the word/space/named-number grammar. |
+| TEST-53 | Report parsing | Extract exact-word lines in order, parse a named number and refuse a missing one; longer prefixes and unrelated fields do not match. |
+| TEST-54 | Forced termination only | Parent kill and helper self-kill skip cleanup and produce killed outcomes on each platform; no graceful-termination entry point. |
+| TEST-55 | Value-comparable ending | Normal success/nonzero exit, killed/self-killed and native fault compare as expected and have meaningful descriptions. |
+| TEST-56 | Unified named process/report error | All four fault paths raise `HelperFailed` with their exact reason; assertions remain independent of message wording. |
 
-Source-check acceptance is additional work required by the user's standing
-rules and the base storage policy, not an invented TEST requirement. Fixtures
-include every unbraced and empty body, allowed braced `else if`, misleading
-comment/string braces, an error only in an inactive platform file, conditional
-directives, parser errors, omitted stored fields and a permitted noncopyable
-stored-reference field. A negative fixture must fail for the intended rule;
-mere nonzero tool exit is insufficient evidence.
+Control-flow and conditional-compilation source checks come from the standing
+rules, separately from the TEST requirements. Their fixtures include every
+unbraced and empty body, allowed braced `else if`, misleading comment/string
+braces, an error only in an inactive platform file, conditional directives and
+parser errors. Base owns any added policy fixtures for omitted stored fields
+and permitted noncopyable stored-reference fields; generic hooks can run them
+without making their adoption a harness-completion prerequisite. A negative
+fixture must fail for the intended rule; mere nonzero tool exit is insufficient
+evidence.
 
 ## Validation limits
 
@@ -393,26 +502,32 @@ acceptance tests remain implementation work.
 1. Establish the interface target, two tiny worlds and GoogleTest/CTest named
    discovery. Prove header-only inclusion and exact helper-target resolution
    before building more harness abstractions.
-2. Implement reason capture, named errors and temporary-folder RAII against
-   fake platform policies; then native patch/truncate/cleanup on each target.
-3. Implement fresh-image spawn, controlled handle inheritance, wait/kill/reap
-   and the argument-echo/lifecycle helpers. Complete all cleanup-failure cases.
-4. Add two-phase start gates and named event channels. Use them in a small
-   native contention test; add appropriate death-test examples without a
-   fork-based HelperProcess fallback.
-5. Prove the non-preprocessing parser rules against all source-check fixtures,
-   then connect base's field-schema policy and owner-declared source inventory.
-   Keep compiler semantic fixtures separate from raw-source syntax checks.
-6. Have store instantiate its capability suites, files its disk/memory suites,
-   and core one fake model factory through the same world support. Confirm
-   this repository imports none of those domains. Run the native matrix and
-   test-discovery checks before consumers treat the harness as complete.
+2. Implement accessor-deduced refusal capture and named helper errors. Add
+   folder naming, exclusive claim/residue cleanup and file read-modify-write,
+   overwrite, truncate and replacement helpers with deterministic policy tests
+   and native checks on every target.
+3. Implement fresh-image spawn, inherited environment, explicit handle lists
+   and one continuously drained output channel. Add bounded wait, nonblocking
+   poll, kill/self-kill, outcome mapping and complete cleanup/failure cases.
+4. Add report emission/parsing, complete-line waits and two-phase start gates.
+   Exercise early exit, timeout, high-volume output and fork-inside-helper
+   reporting; run a native contention case and suitable death-test examples.
+5. Validate the non-preprocessing parser against the standing-rule fixtures
+   and owner-declared inventory. Offer generic hooks for provider-owned policy
+   fixtures; base integrates its schema audit independently. Keep compiler
+   semantic fixtures separate from raw-source syntax checks.
+6. Complete the native matrix and discovery checks using this repository's
+   tiny worlds and helper programs. Isolated harness completion requires only
+   base, GoogleTest and normal platform support. Separately, store, files and
+   core owners instantiate their own suites during downstream integration;
+   those implementations are not prerequisites for completing testing.
 
-Completion requires passing evidence for TEST-1 through TEST-40 as listed,
+Completion requires passing evidence for every TEST requirement in the table,
 no leaked child or normal-test temporary resource, individually selectable
 world/test results, documented failure/timeout behavior, no shipped dependency
 on testing, and source-check fixtures proving inactive platform coverage.
-Exact adapter/registry names are bounded provider-consumer handshakes; there
-is no deferred testing requirement. The external parser choice is an
-implementation feasibility check, not an assumed upstream modification or a
+No testing requirement is deferred. Exact adapter and registry names are
+local API choices; downstream owners instantiate their own conformance suites
+and do not need to share domain implementations with this repository. The
+external parser choice is an implementation feasibility check, not an assumed upstream modification or a
 reason to delay the independent harness algorithms.
