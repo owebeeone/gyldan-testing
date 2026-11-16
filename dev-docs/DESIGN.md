@@ -2,8 +2,10 @@
 
 Status: 16 November 2026. First-build design for
 [REQUIREMENTS.md](REQUIREMENTS.md). New API spellings and file names below are
-proposals. This document does not claim the helpers or their tests already
-exist. The [shared brief](../../dev-docs/DESIGN_BRIEF.md) and
+proposals except the implemented first slice documented in [README](../README.md)
+and [VALIDATION](VALIDATION.md): worlds, refusal assertions, allocation controls
+and shared CMake/source checks. File and process helpers remain planned.
+The [shared brief](../../dev-docs/DESIGN_BRIEF.md) and
 [dependency contracts](../../dev-docs/DEPENDENCY_CONTRACTS.md) govern scope.
 
 ## Responsibility and boundary
@@ -21,8 +23,9 @@ and [named errors](../../gyldan-base/dev-docs/REQUIREMENTS.md#errors), and apply
 stated [C++ rules](../../dev-docs/CPP_CODING_STANDARDS.md).
 An implementation agent may add this member's headers, helper self-tests,
 build integration and checker rules; modifications to other members or
-external tools need their owners. This authoring task changes documentation
-only.
+external tools need their owners. The owner subsequently authorized this first
+support implementation alongside store; the remaining file/process plan is
+not claimed implemented.
 
 | Concern | Owner and use here |
 | --- | --- |
