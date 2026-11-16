@@ -5,8 +5,8 @@ assertions, injectable byte-buffer allocators/accounting, shared source checks,
 isolated-header compilation and CMake consumer checks.
 
 All **10 CTest checks passed in Debug and Release** through GCI on all seven
-configured targets: native Pi ARM64/GCC 14.2, Windows x64/MSVC 19.44 on Dabeest,
-Windows x64/MSVC 19.33 on Magenta, macOS ARM64 and Rosetta x86_64/Apple Clang 21,
+configured targets: native Pi ARM64/GCC 14.2, Windows x64/MSVC 19.44 on Windows 11,
+Windows x64/MSVC 19.33 on Windows 10, macOS ARM64 and Rosetta x86_64/Apple Clang 21,
 and WSL x86_64/GCC 14.3 and Clang 18.1.8. Every platform also installed the
 package. Source and installed consumers independently found base/GoogleTest
 and exercised the exported checker module using its actual installed path.

@@ -44,7 +44,7 @@ GYLDAN_DEPENDENCY_ROOT. Only tests depend on this package.
 cmake --preset debug -DGYLDAN_DEPENDENCY_ROOT=..
 cmake --build --preset debug
 ctest --preset debug
-gyldan-gci --repo gyldan-testing --dependency gyldan-base=gyldan-base --platforms rpi,win-x86,win-x86-magenta,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
+gyldan-gci --repo gyldan-testing --dependency gyldan-base=gyldan-base --platforms rpi,win11-x64-ntfs,win10-x64-ntfs,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
 ```
 
 The source checker is a lexical guard, not a C++ parser or proof of semantic
