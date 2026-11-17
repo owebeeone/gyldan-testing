@@ -5,37 +5,62 @@
 #include <vector>
 
 namespace gt = gyldan::testing;
+
 namespace {
-struct PlainWorld { static constexpr std::string_view name = "plain"; };
-struct CheckingWorld { static constexpr std::string_view name = "checking"; };
+struct PlainWorld {
+    static constexpr std::string_view name = "plain";
+};
+
+struct CheckingWorld {
+    static constexpr std::string_view name = "checking";
+};
+
 using Worlds = gt::WorldList<PlainWorld, CheckingWorld>;
-template<class World> class WorldsTest : public ::testing::Test {};
+
+template <class World> class WorldsTest : public ::testing::Test {};
+
 GYLDAN_WORLD_TESTS(WorldsTest, Worlds);
+
 TYPED_TEST(WorldsTest, StableRegistrationName) {
     EXPECT_EQ(gt::world_name<TypeParam>(), TypeParam::name);
 }
 
 enum class Fault { first, second };
+
 class Error : public std::runtime_error {
-public:
+  public:
     Error() : std::runtime_error("not an assertion oracle") {}
-    Fault fault() const noexcept { return Fault::second; }
+
+    Fault fault() const noexcept {
+        return Fault::second;
+    }
 };
+
 class OtherError : public std::runtime_error {
-public:
+  public:
     OtherError() : std::runtime_error("different accessor") {}
-    Fault reason() const { return Fault::first; }
+
+    Fault reason() const {
+        return Fault::first;
+    }
 };
 
 TEST(Reasons, InfersAccessorAndInvokesExactlyOnce) {
     unsigned calls = 0;
-    EXPECT_EQ(gt::reason_of(&Error::fault, [&] { ++calls; throw Error(); }), Fault::second);
+    EXPECT_EQ(gt::reason_of(&Error::fault,
+                            [&] {
+                                ++calls;
+                                throw Error();
+                            }),
+              Fault::second);
     EXPECT_EQ(calls, 1U);
     EXPECT_EQ(gt::reason_of(&OtherError::reason, [] { throw OtherError(); }), Fault::first);
 }
+
 TEST(Reasons, UnexpectedExceptionPropagates) {
     EXPECT_THROW(gt::reason_of(&Error::fault, [] { throw OtherError(); }), OtherError);
 }
+
 TEST(Reasons, SuccessfulCallRecordsNonfatalFailure) {
     ::testing::TestPartResultArray results;
     std::optional<Fault> observed;
@@ -48,8 +73,9 @@ TEST(Reasons, SuccessfulCallRecordsNonfatalFailure) {
     ASSERT_EQ(results.size(), 1);
     EXPECT_TRUE(results.GetTestPartResult(0).nonfatally_failed());
 }
+
 TEST(Allocation, FaultsAndLiveAccounting) {
-    auto& faults = gt::AllocationControl::current();
+    auto &faults = gt::AllocationControl::current();
     faults.disarm();
     const auto before = faults.live_bytes();
     {
