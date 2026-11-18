@@ -18,7 +18,14 @@ for path in sources:
         if value.startswith(('//', '/*')) or '"' in value or value.startswith("'"):
             continue
         tokens.append((value, match.start()))
+    brace_owners = []
+    do_body_end = None
     for i, (token, offset) in enumerate(tokens):
+        if token == '{':
+            brace_owners.append(tokens[i - 1][0] if i else '')
+        elif token == '}' and brace_owners:
+            if brace_owners.pop() == 'do':
+                do_body_end = i
         if token == '#' and i + 1 < len(tokens) and tokens[i+1][0] in {'if','ifdef','ifndef','elif','else','endif','elifdef','elifndef'}:
             errors.append(f'{path}:{text.count(chr(10),0,offset)+1}: preprocessor conditional')
         if token in {'else', 'do'}:
@@ -36,7 +43,7 @@ for path in sources:
             nesting += (tokens[cursor][0] == '(') - (tokens[cursor][0] == ')')
             cursor += 1
         next_token = tokens[cursor][0] if cursor < len(tokens) else ''
-        trailing_do = token == 'while' and i > 0 and tokens[i-1][0] == '}' and next_token == ';'
+        trailing_do = token == 'while' and do_body_end == i - 1 and next_token == ';'
         if next_token != '{' and not trailing_do:
             errors.append(f'{path}:{text.count(chr(10),0,offset)+1}: unbraced {token}')
 if errors:

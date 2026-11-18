@@ -22,7 +22,8 @@ class SourceRules(unittest.TestCase):
 // if (not_code) no_braces();
 constexpr auto text = R"abc(#if A if (x) y(); )abc";
 void f() { if (test([] { return true; })) { g(); } else if (a) { h(); }
-for (auto x : values) { use(x); } do { g(); } while (again()); }
+for (auto x : values) { use(x); }
+do { if (ready()) { do { g(); } while (inner()); } } while (again()); }
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -33,6 +34,11 @@ for (auto x : values) { use(x); } do { g(); } while (again()); }
                 result = self.check_source('void f() { ' + statement + ' }')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('unbraced', result.stderr)
+
+    def test_while_after_unrelated_block_requires_braces(self):
+        result = self.check_source('void f() { if (a) {} while (b); }')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unbraced while', result.stderr)
 
     def test_conditional_compilation_is_refused(self):
         result = self.check_source('#ifdef PLATFORM\n#endif\n')
