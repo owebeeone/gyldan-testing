@@ -2,6 +2,10 @@
 #include <gyldan/testing/reason.h>
 #include <gyldan/testing/worlds.h>
 #include <gtest/gtest-spi.h>
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <thread>
 #include <vector>
 
 namespace gt = gyldan::testing;
@@ -88,5 +92,50 @@ TEST(Allocation, FaultsAndLiveAccounting) {
         EXPECT_GE(faults.live_bytes(), gyldan::base::ByteCount::bytes(100));
     }
     EXPECT_EQ(faults.live_bytes(), before);
+}
+
+TEST(Allocation, CrossThreadFreeDebitsAllocatingThread) {
+    using gyldan::base::ByteCount;
+    gt::ControlledAllocator<std::byte> allocator;
+    auto &owner = gt::AllocationControl::current();
+    const auto owner_before = owner.live_bytes();
+    auto *allocation = allocator.allocate(17);
+    EXPECT_EQ(owner.live_bytes(), owner_before + ByteCount::bytes(17));
+
+    auto freeing_thread_bytes = ByteCount::bytes(0);
+    std::thread freeing_thread([&] {
+        gt::ControlledAllocator<std::byte>{}.deallocate(allocation, 17);
+        freeing_thread_bytes = gt::AllocationControl::current().live_bytes();
+    });
+    freeing_thread.join();
+
+    EXPECT_EQ(freeing_thread_bytes, ByteCount::bytes(0));
+    EXPECT_EQ(owner.live_bytes(), owner_before);
+}
+
+TEST(Allocation, AllocationCanOutliveAllocatingThread) {
+    struct alignas(64) AlignedValue {
+        std::array<int, 64 / sizeof(int)> values;
+    };
+
+    using gyldan::base::ByteCount;
+    AlignedValue *allocation = nullptr;
+    auto owner_bytes = ByteCount::bytes(0);
+    std::thread owner([&] {
+        gt::ControlledAllocator<AlignedValue> allocator;
+        allocation = allocator.allocate(1);
+        std::construct_at(allocation, AlignedValue{{42}});
+        owner_bytes = gt::AllocationControl::current().live_bytes();
+    });
+    owner.join();
+
+    auto &freeing_thread = gt::AllocationControl::current();
+    const auto before = freeing_thread.live_bytes();
+    EXPECT_EQ(owner_bytes, ByteCount::bytes(sizeof(AlignedValue)));
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(allocation) % alignof(AlignedValue), 0U);
+    EXPECT_EQ(allocation->values.front(), 42);
+    std::destroy_at(allocation);
+    gt::ControlledAllocator<AlignedValue>{}.deallocate(allocation, 1);
+    EXPECT_EQ(freeing_thread.live_bytes(), before);
 }
 } // namespace

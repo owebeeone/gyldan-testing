@@ -8,7 +8,7 @@ file and process helpers. See [validation](dev-docs/VALIDATION.md).
 | --- | --- |
 | gyldan/testing/worlds.h | One WorldList, stable unique names, ordinary typed-suite registration |
 | gyldan/testing/reason.h | reason_of infers error/reason, invokes once and propagates unexpected exceptions |
-| gyldan/testing/allocation.h | Typed counts, thread-local failure/live-byte accounting and ControlledAllocator |
+| gyldan/testing/allocation.h | Thread-local fault injection and live-byte accounting with ControlledAllocator |
 | gyldan_check_sources(name, source_root) | Braced control flow and no C++ preprocessor conditionals |
 | gyldan_check_headers(target, source_root) | Compile every public header in its own translation unit |
 | gyldan_check_consumers(source_root, build_root) | Run tests/consumer against source and installed packages |
@@ -23,8 +23,9 @@ at the caller's location and returns an empty optional. Messages are never
 classified.
 
 AllocationControl::current().fail_after(AttemptCount::of(n)) refuses the next
-injectable allocation after n successes. disarm() removes the schedule; counts
-are cumulative. Live bytes account for all ControlledAllocator allocations.
+injectable allocation after n successes. disarm() removes the schedule, and the
+attempt count is cumulative. Each ControlledAllocator buffer counts toward the
+allocating thread's live bytes until freed, including when another thread frees it.
 Default injection targets byte/character buffers: allocator rebinds for metadata
 such as MSVC debug iterator proxies are counted but not faulted inside noexcept
 constructors. Supply another policy when needed. This replaces no global
